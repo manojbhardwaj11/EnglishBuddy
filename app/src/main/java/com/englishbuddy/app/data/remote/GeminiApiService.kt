@@ -177,7 +177,7 @@ class GeminiApiService {
             BuddyAiTurnResponse(
                 spokenReply = rawText
                     .replace(Regex("""[{}\[\]"`*]"""), " ")
-                    .replace(Regex("\s+"), " ")
+                    .replace(Regex("""\s+"""), " ")
                     .trim()
                     .take(600),
                 suggestedReplies = listOf(
