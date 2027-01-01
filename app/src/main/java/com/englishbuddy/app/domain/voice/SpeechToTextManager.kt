@@ -23,8 +23,14 @@ class SpeechToTextManager(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+
+    private var sessionActive = false
     private var isListeningInternal = false
     private var lastStopTimestampMs = 0L
+
+    private val accumulatedBuffer = StringBuilder()
+    private var latestPartialChunk = ""
+    private val silenceTimeoutMs = 2_000L
 
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
@@ -32,8 +38,39 @@ class SpeechToTextManager(
     private val _audioLevelRms = MutableStateFlow(0f)
     val audioLevelRms: StateFlow<Float> = _audioLevelRms.asStateFlow()
 
-    private val startListeningRunnable = Runnable {
-        executeStartListeningOnMain()
+    private val _isOverlayListening = MutableStateFlow(false)
+    val isOverlayListening: StateFlow<Boolean> = _isOverlayListening.asStateFlow()
+
+    private val silenceSubmitRunnable = Runnable {
+        if (!sessionActive) return@Runnable
+        val finalCombined = combinedTranscript()
+        stopInternal(emitClear = true)
+        if (finalCombined.length >= 2) {
+            onFinalTranscript(finalCombined)
+        } else {
+            onSilenceOrNoMatch()
+        }
+    }
+
+    private val restartChunkRunnable = Runnable {
+        if (sessionActive) {
+            executeStartListeningOnMain()
+        }
+    }
+
+    private fun combinedTranscript(): String {
+        val base = accumulatedBuffer.toString().trim()
+        val tail = latestPartialChunk.trim()
+        return when {
+            base.isEmpty() -> tail
+            tail.isEmpty() -> base
+            else -> "$base $tail"
+        }.trim()
+    }
+
+    private fun resetSilenceTimer() {
+        mainHandler.removeCallbacks(silenceSubmitRunnable)
+        mainHandler.postDelayed(silenceSubmitRunnable, silenceTimeoutMs)
     }
 
     private fun ensureRecognizerOnMainThread() {
@@ -46,31 +83,48 @@ class SpeechToTextManager(
 
     fun startListening() {
         mainHandler.post {
-            mainHandler.removeCallbacks(startListeningRunnable)
-            if (isListeningInternal) {
-                runCatching { speechRecognizer?.cancel() }
-                isListeningInternal = false
-                lastStopTimestampMs = SystemClock.elapsedRealtime()
-            }
+            mainHandler.removeCallbacks(restartChunkRunnable)
+            mainHandler.removeCallbacks(silenceSubmitRunnable)
+            accumulatedBuffer.clear()
+            latestPartialChunk = ""
+            _partialTranscript.value = ""
+            sessionActive = true
+            _isOverlayListening.value = true
+
+            // Give the user 4.5s initially to start speaking before silence triggers
+            mainHandler.postDelayed(silenceSubmitRunnable, 4_500L)
 
             val elapsedSinceStop = SystemClock.elapsedRealtime() - lastStopTimestampMs
-            val neededDelay = (220L - elapsedSinceStop).coerceAtLeast(0L)
+            val neededDelay = (200L - elapsedSinceStop).coerceAtLeast(0L)
             if (neededDelay > 0L) {
-                mainHandler.postDelayed(startListeningRunnable, neededDelay)
+                mainHandler.postDelayed(restartChunkRunnable, neededDelay)
             } else {
                 executeStartListeningOnMain()
             }
         }
     }
 
+    fun submitNowManually() {
+        mainHandler.post {
+            val finalCombined = combinedTranscript()
+            stopInternal(emitClear = true)
+            if (finalCombined.isNotEmpty()) {
+                onFinalTranscript(finalCombined)
+            } else {
+                onSilenceOrNoMatch()
+            }
+        }
+    }
+
     private fun executeStartListeningOnMain() {
+        if (!sessionActive) return
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            stopInternal(emitClear = true)
             onError("Speech recognition service unavailable. Enable 'Speech Recognition & Synthesis from Google' in system settings.")
             return
         }
 
         ensureRecognizerOnMainThread()
-        _partialTranscript.value = ""
         isListeningInternal = true
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -79,33 +133,43 @@ class SpeechToTextManager(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
         }
 
         runCatching {
             speechRecognizer?.startListening(intent)
         }.onFailure { e ->
-            isListeningInternal = false
+            stopInternal(emitClear = true)
             onError("Could not start microphone: ${e.localizedMessage}")
         }
     }
 
-    fun stopListening() {
-        mainHandler.post {
-            mainHandler.removeCallbacks(startListeningRunnable)
-            if (isListeningInternal) {
-                lastStopTimestampMs = SystemClock.elapsedRealtime()
-            }
-            isListeningInternal = false
-            _audioLevelRms.value = 0f
-            runCatching { speechRecognizer?.cancel() }
+    private fun stopInternal(emitClear: Boolean) {
+        mainHandler.removeCallbacks(restartChunkRunnable)
+        mainHandler.removeCallbacks(silenceSubmitRunnable)
+        sessionActive = false
+        _isOverlayListening.value = false
+        if (isListeningInternal) {
+            lastStopTimestampMs = SystemClock.elapsedRealtime()
         }
+        isListeningInternal = false
+        _audioLevelRms.value = 0f
+        if (emitClear) {
+            accumulatedBuffer.clear()
+            latestPartialChunk = ""
+            _partialTranscript.value = ""
+        }
+        runCatching { speechRecognizer?.cancel() }
+    }
+
+    fun stopListening() {
+        mainHandler.post { stopInternal(emitClear = true) }
     }
 
     fun destroy() {
         mainHandler.post {
-            mainHandler.removeCallbacks(startListeningRunnable)
-            isListeningInternal = false
+            stopInternal(emitClear = true)
             runCatching {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
@@ -115,14 +179,18 @@ class SpeechToTextManager(
     }
 
     private val recognitionListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            _partialTranscript.value = ""
+        override fun onReadyForSpeech(params: Bundle?) {}
+
+        override fun onBeginningOfSpeech() {
+            resetSilenceTimer()
         }
 
-        override fun onBeginningOfSpeech() {}
-
         override fun onRmsChanged(rmsdB: Float) {
-            _audioLevelRms.value = rmsdB.coerceIn(0f, 12f)
+            val level = rmsdB.coerceIn(0f, 12f)
+            _audioLevelRms.value = level
+            if (sessionActive && level > 3.2f) {
+                resetSilenceTimer()
+            }
         }
 
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -138,32 +206,41 @@ class SpeechToTextManager(
             lastStopTimestampMs = SystemClock.elapsedRealtime()
             _audioLevelRms.value = 0f
 
+            if (!sessionActive) return
+
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                    val rescuedPartial = _partialTranscript.value.trim()
-                    _partialTranscript.value = ""
-                    if (rescuedPartial.length >= 2) {
-                        onFinalTranscript(rescuedPartial)
-                    } else {
-                        onSilenceOrNoMatch()
+                    if (latestPartialChunk.isNotBlank()) {
+                        if (accumulatedBuffer.isNotEmpty()) accumulatedBuffer.append(" ")
+                        accumulatedBuffer.append(latestPartialChunk.trim())
+                        latestPartialChunk = ""
+                        _partialTranscript.value = combinedTranscript()
+                        resetSilenceTimer()
+                    }
+                    mainHandler.postDelayed(restartChunkRunnable, 150L)
+                }
+                SpeechRecognizer.ERROR_CLIENT -> Unit
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    mainHandler.post {
+                        runCatching {
+                            speechRecognizer?.destroy()
+                            speechRecognizer = null
+                        }
+                        if (sessionActive) mainHandler.postDelayed(restartChunkRunnable, 280L)
                     }
                 }
-                SpeechRecognizer.ERROR_CLIENT -> {
-                    // Expected during intentional stopListening()
-                }
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                    recreateRecognizerAndRetryOnce()
-                }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                    stopInternal(emitClear = true)
                     onError("Microphone permission is required to speak with your Buddy.")
                 }
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                    onError("Speech recognition network error. Download offline English speech data in Android settings for offline recognition.")
+                    stopInternal(emitClear = true)
+                    onError("Speech recognition network error. Check internet or offline English speech pack.")
                 }
                 else -> {
-                    onError("Microphone paused (code $error). Tap the mic button to resume.")
+                    mainHandler.postDelayed(restartChunkRunnable, 220L)
                 }
             }
         }
@@ -173,39 +250,37 @@ class SpeechToTextManager(
             lastStopTimestampMs = SystemClock.elapsedRealtime()
             _audioLevelRms.value = 0f
 
+            if (!sessionActive) return
+
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val bestText = matches?.firstOrNull()?.trim().orEmpty()
-                .ifBlank { _partialTranscript.value.trim() }
+                .ifBlank { latestPartialChunk.trim() }
 
-            _partialTranscript.value = ""
+            latestPartialChunk = ""
             if (bestText.isNotEmpty()) {
-                onFinalTranscript(bestText)
-            } else {
-                onSilenceOrNoMatch()
+                if (accumulatedBuffer.isNotEmpty()) accumulatedBuffer.append(" ")
+                accumulatedBuffer.append(bestText)
+                _partialTranscript.value = combinedTranscript()
+                resetSilenceTimer()
             }
+
+            mainHandler.postDelayed(restartChunkRunnable, 140L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (!sessionActive) return
             val partial = partialResults
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
             if (partial.isNotEmpty()) {
-                _partialTranscript.value = partial
+                latestPartialChunk = partial
+                _partialTranscript.value = combinedTranscript()
+                resetSilenceTimer()
             }
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
-    }
-
-    private fun recreateRecognizerAndRetryOnce() {
-        mainHandler.post {
-            runCatching {
-                speechRecognizer?.destroy()
-                speechRecognizer = null
-            }
-            mainHandler.postDelayed(startListeningRunnable, 350L)
-        }
     }
 }

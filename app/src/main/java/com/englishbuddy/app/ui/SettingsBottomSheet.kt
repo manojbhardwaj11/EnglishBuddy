@@ -1,5 +1,6 @@
 package com.englishbuddy.app.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -33,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -43,6 +46,12 @@ import com.englishbuddy.app.data.local.LearnerProfileMode
 import com.englishbuddy.app.data.local.UserFactEntity
 import com.englishbuddy.app.domain.voice.VoiceAvailabilityStatus
 
+private val popularCities = listOf(
+    "Ghaziabad, India", "New Delhi, India", "Noida, India", "Gurugram, India",
+    "Mumbai, India", "Bengaluru, India", "Hyderabad, India", "Pune, India",
+    "Kolkata, India", "Chennai, India", "London, UK", "New York, USA", "Dubai, UAE"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsBottomSheet(
@@ -51,6 +60,9 @@ fun SettingsBottomSheet(
     savedFacts: List<UserFactEntity>,
     grammarMistakes: List<GrammarMistakeEntity>,
     onSaveApiKey: (String) -> Unit,
+    onSaveUserProfile: (String, Int) -> Unit,
+    onSaveManualCity: (String) -> Unit,
+    onToggleAutoLocation: (Boolean) -> Unit,
     onSelectGender: (BuddyGender) -> Unit,
     onSaveBuddyName: (String) -> Unit,
     onSelectProfileMode: (LearnerProfileMode) -> Unit,
@@ -66,6 +78,9 @@ fun SettingsBottomSheet(
 ) {
     var apiKeyDraft by remember(preferences.geminiApiKey) { mutableStateOf(preferences.geminiApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
+    var nameDraft by remember(preferences.userName) { mutableStateOf(preferences.userName) }
+    var ageDraft by remember(preferences.userAge) { mutableStateOf(if (preferences.userAge > 0) preferences.userAge.toString() else "") }
+    var citySearchDraft by remember(preferences.manualCity) { mutableStateOf(preferences.manualCity) }
     var buddyNameDraft by remember(preferences.customBuddyName) { mutableStateOf(preferences.customBuddyName) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -74,31 +89,89 @@ fun SettingsBottomSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Buddy Voice, Profile & Memory",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Profile, City & Voice Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-            Text(
-                text = "1. Free Gemini API Key (Google AI Studio)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Get a $0 free-tier key at aistudio.google.com (no billing card required) and paste it here. Stored locally on your phone.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("1. Your Profile", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = {
+                        nameDraft = it
+                        onSaveUserProfile(it, ageDraft.toIntOrNull() ?: 0)
+                    },
+                    label = { Text("Your Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f)
+                )
+                OutlinedTextField(
+                    value = ageDraft,
+                    onValueChange = { input ->
+                        val digits = input.filter { it.isDigit() }.take(3)
+                        ageDraft = digits
+                        onSaveUserProfile(nameDraft, digits.toIntOrNull() ?: 0)
+                    },
+                    label = { Text("Age") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider()
+
+            Text("2. City & Location", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Auto-detect city via GPS", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = preferences.useAutoLocation, onCheckedChange = onToggleAutoLocation)
+            }
+            if (!preferences.useAutoLocation) {
+                OutlinedTextField(
+                    value = citySearchDraft,
+                    onValueChange = {
+                        citySearchDraft = it
+                        onSaveManualCity(it)
+                    },
+                    label = { Text("Search or type your city") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val filteredCities = popularCities.filter {
+                    citySearchDraft.isBlank() || it.contains(citySearchDraft, ignoreCase = true)
+                }.take(5)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    filteredCities.forEach { city ->
+                        Text(
+                            text = "📍 $city",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    citySearchDraft = city
+                                    onSaveManualCity(city)
+                                }
+                                .padding(vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text("3. Free Gemini API Key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
                 value = apiKeyDraft,
                 onValueChange = {
                     apiKeyDraft = it
                     onSaveApiKey(it)
                 },
-                label = { Text("AIza...") },
+                label = { Text("AIza... (from aistudio.google.com)") },
                 singleLine = true,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -111,11 +184,7 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            Text(
-                text = "2. Select Male or Female AI Buddy",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            Text("4. AI Buddy Voice", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BuddyGender.entries.forEach { gender ->
                     FilterChip(
@@ -125,73 +194,34 @@ fun SettingsBottomSheet(
                     )
                 }
             }
-
             OutlinedTextField(
                 value = buddyNameDraft,
                 onValueChange = {
                     buddyNameDraft = it
                     onSaveBuddyName(it)
                 },
-                label = { Text("Custom Buddy Name (optional, defaults to ${preferences.buddyGender.defaultBuddyName})") },
+                label = { Text("Buddy Name (optional)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-
-            Text(
-                text = "Active TTS Engine: ${voiceStatus.activeVoiceSummary}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-
+            Text(voiceStatus.activeVoiceSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onPreviewVoice) {
-                    Text("Test Voice")
-                }
-                OutlinedButton(onClick = onInstallTtsPacks) {
-                    Text("Get Free HD Voices")
-                }
-                TextButton(onClick = onRescanVoices) {
-                    Text("Rescan")
-                }
+                Button(onClick = onPreviewVoice) { Text("Test Voice") }
+                OutlinedButton(onClick = onInstallTtsPacks) { Text("HD Voices") }
+                TextButton(onClick = onRescanVoices) { Text("Rescan") }
             }
+            Text("Speech Speed: ${"%.2f".format(preferences.speechSpeedMultiplier)}x", style = MaterialTheme.typography.bodySmall)
+            Slider(value = preferences.speechSpeedMultiplier, onValueChange = onSpeechSpeedChange, valueRange = 0.75f..1.25f)
 
-            Text(
-                text = "Speech Speed: ${"%.2f".format(preferences.speechSpeedMultiplier)}x",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Slider(
-                value = preferences.speechSpeedMultiplier,
-                onValueChange = onSpeechSpeedChange,
-                valueRange = 0.75f..1.25f
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Hands-Free Auto Re-open Mic", fontWeight = FontWeight.Medium)
-                    Text(
-                        "Automatically listen right after your Buddy finishes speaking",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = preferences.handsFreeAutoListen,
-                    onCheckedChange = onHandsFreeToggle
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Hands-Free Auto Re-open Mic", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = preferences.handsFreeAutoListen, onCheckedChange = onHandsFreeToggle)
             }
 
             HorizontalDivider()
 
-            Text(
-                text = "3. Learner Age & Safety Profile",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("5. Learner Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LearnerProfileMode.entries.forEach { mode ->
                     FilterChip(
                         selected = preferences.profileMode == mode,
@@ -203,61 +233,24 @@ fun SettingsBottomSheet(
 
             HorizontalDivider()
 
-            Text(
-                text = "4. Local Roommate Memory (Stored On-Device)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-
+            Text("6. Saved Roommate Memory", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             if (savedFacts.isEmpty()) {
-                Text(
-                    text = "No personal facts saved yet. As you talk about your hobbies or life, your Buddy remembers them here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text("No saved facts yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 savedFacts.forEach { fact ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "• ${fact.factText}",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("• ${fact.factText}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         IconButton(onClick = { onDeleteFact(fact.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Forget fact")
+                            Icon(Icons.Default.Delete, contentDescription = "Delete fact")
                         }
                     }
                 }
             }
 
-            if (grammarMistakes.isNotEmpty()) {
-                Text(
-                    text = "Top Grammar Coaching Areas:",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                grammarMistakes.take(5).forEach { mistake ->
-                    Text(
-                        text = "• ${mistake.categoryTag} (${mistake.occurrenceCount}x) — e.g. \"${mistake.lastCorrection}\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onClearChat) {
-                    Text("Clear Chat")
-                }
-                OutlinedButton(onClick = onResetAllMemory) {
-                    Text("Reset All Memory")
-                }
+                OutlinedButton(onClick = onClearChat) { Text("Clear Chat") }
+                OutlinedButton(onClick = onResetAllMemory) { Text("Reset Memory") }
             }
-
             Spacer(modifier = Modifier.height(28.dp))
         }
     }

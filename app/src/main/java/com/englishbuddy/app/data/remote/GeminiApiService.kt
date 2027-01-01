@@ -33,7 +33,7 @@ class GeminiApiService {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -44,16 +44,23 @@ class GeminiApiService {
 
     private val requestMutex = Mutex()
     private var lastRequestElapsedMs = 0L
-    private val minTurnIntervalMs = 2_800L
+    private val minTurnIntervalMs = 2_200L
 
-    private val candidateModels = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash-lite")
+    // Active 2027 Google AI Studio Free-Tier multimodal models (billing not required)
+    private val candidateModels = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash"
+    )
 
     suspend fun generateBuddyTurn(
         apiKey: String,
         systemPrompt: String,
         recentHistory: List<DialogueTurn>,
         latestUserSpeech: String,
-        isKidsMode: Boolean
+        isKidsMode: Boolean,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
     ): Result<BuddyAiTurnResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
@@ -75,7 +82,9 @@ class GeminiApiService {
                 systemPrompt = systemPrompt,
                 recentHistory = recentHistory,
                 latestUserSpeech = latestUserSpeech,
-                isKidsMode = isKidsMode
+                isKidsMode = isKidsMode,
+                imageBase64 = imageBase64,
+                imageMimeType = imageMimeType
             )
 
             executeWithRetryAndFallback(cleanKey, requestPayload)
@@ -89,7 +98,7 @@ class GeminiApiService {
         var activeModelIndex = 0
         var attempt = 0
         val maxAttempts = 3
-        var backoffMs = 2_000L
+        var backoffMs = 1_800L
         var lastException: Exception? = null
 
         while (attempt < maxAttempts) {
@@ -172,7 +181,7 @@ class GeminiApiService {
                 .ifBlank { "I caught that! Tell me a little more." }
 
             BuddyAiTurnResponse(
-                spokenReply = fallbackSpoken.take(240),
+                spokenReply = fallbackSpoken.take(280),
                 suggestedReplies = listOf(
                     "Sure, let me explain more.",
                     "Can we try another topic?",
@@ -186,7 +195,9 @@ class GeminiApiService {
         systemPrompt: String,
         recentHistory: List<DialogueTurn>,
         latestUserSpeech: String,
-        isKidsMode: Boolean
+        isKidsMode: Boolean,
+        imageBase64: String?,
+        imageMimeType: String
     ): JsonObject {
         val safetyThreshold = if (isKidsMode) "BLOCK_LOW_AND_ABOVE" else "BLOCK_MEDIUM_AND_ABOVE"
 
@@ -209,6 +220,14 @@ class GeminiApiService {
                 add(buildJsonObject {
                     put("role", "user")
                     putJsonArray("parts") {
+                        if (!imageBase64.isNullOrBlank()) {
+                            add(buildJsonObject {
+                                putJsonObject("inlineData") {
+                                    put("mimeType", imageMimeType)
+                                    put("data", imageBase64)
+                                }
+                            })
+                        }
                         add(buildJsonObject { put("text", latestUserSpeech) })
                     }
                 })
@@ -230,7 +249,7 @@ class GeminiApiService {
 
             putJsonObject("generationConfig") {
                 put("temperature", 0.65)
-                put("maxOutputTokens", 750)
+                put("maxOutputTokens", 950)
                 put("responseMimeType", "application/json")
                 putJsonObject("responseSchema") {
                     put("type", "OBJECT")

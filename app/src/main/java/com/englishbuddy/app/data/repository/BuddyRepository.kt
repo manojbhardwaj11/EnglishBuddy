@@ -31,11 +31,21 @@ class BuddyRepository(
         dao.clearAllMistakes()
     }
 
+    suspend fun resolveActiveCity(prefs: BuddyPreferences): String {
+        return if (!prefs.useAutoLocation && prefs.manualCity.isNotBlank()) {
+            prefs.manualCity
+        } else {
+            locationProvider.resolveCityAndCountryOnce()
+        }
+    }
+
     suspend fun processUserUtterance(
         userText: String,
-        prefs: BuddyPreferences
+        prefs: BuddyPreferences,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
     ): Result<BuddyAiTurnResponse> {
-        val cityCountry = locationProvider.resolveCityAndCountryOnce()
+        val cityCountry = resolveActiveCity(prefs)
         val localTime = locationProvider.getFormattedLocalTime()
 
         val savedFacts = dao.getRecentFacts().map { it.factText }
@@ -52,12 +62,14 @@ class BuddyRepository(
                 )
             }
 
+        val isImageRequest = !imageBase64.isNullOrBlank()
         val systemPrompt = buildSystemPrompt(
             prefs = prefs,
             cityCountry = cityCountry,
             localTime = localTime,
             facts = savedFacts,
-            mistakes = topMistakes
+            mistakes = topMistakes,
+            isImageStudyRequest = isImageRequest
         )
 
         val result = apiService.generateBuddyTurn(
@@ -65,22 +77,33 @@ class BuddyRepository(
             systemPrompt = systemPrompt,
             recentHistory = recentHistory,
             latestUserSpeech = userText,
-            isKidsMode = prefs.profileMode == LearnerProfileMode.KIDS
+            isKidsMode = prefs.profileMode == LearnerProfileMode.KIDS,
+            imageBase64 = imageBase64,
+            imageMimeType = imageMimeType
         )
 
         result.onSuccess { aiResponse ->
-            val cleanCorrection = aiResponse.grammarCorrection
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            val cleanCorrection = if (prefs.englishCorrectionMode && !isImageRequest) {
+                aiResponse.grammarCorrection
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            } else {
+                null
+            }
 
-            val cleanReasoning = aiResponse.reasoning
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            val cleanReasoning = if (prefs.englishCorrectionMode && !isImageRequest) {
+                aiResponse.reasoning
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            } else {
+                null
+            }
 
+            val savedUserText = if (isImageRequest) "📷 [Study Photo] $userText" else userText
             dao.insertMessage(
                 ChatMessageEntity(
                     isUser = true,
-                    text = userText,
+                    text = savedUserText,
                     grammarCorrection = cleanCorrection,
                     reasoning = cleanReasoning
                 )
@@ -136,40 +159,49 @@ class BuddyRepository(
         cityCountry: String,
         localTime: String,
         facts: List<String>,
-        mistakes: List<String>
+        mistakes: List<String>,
+        isImageStudyRequest: Boolean
     ): String {
-        val factsBlock = if (facts.isEmpty()) "None yet (warmly ask their name or how their day is going!)"
-        else facts.joinToString("; ")
+        val userNameDisplay = prefs.userName.ifBlank { "friend" }
+        val userAgeNote = if (prefs.userAge > 0) "${prefs.userAge} years old" else "age not specified"
 
-        val mistakesBlock = if (mistakes.isEmpty()) "None recorded yet"
-        else mistakes.joinToString("; ")
+        val factsBlock = if (facts.isEmpty()) "None yet" else facts.joinToString("; ")
+        val mistakesBlock = if (mistakes.isEmpty()) "None recorded yet" else mistakes.joinToString("; ")
+
+        val correctionRule = if (prefs.englishCorrectionMode && !isImageStudyRequest) {
+            "ENGLISH CORRECTION MODE: ON\n- If there is a real grammar, tense, preposition, article, or phrasing mistake: gently start spoken_reply by noting the better phrasing in 1 quick sentence, then naturally continue the conversation; put the corrected sentence in grammar_correction and a brief encouraging explanation in reasoning. If already natural, set both to null."
+        } else {
+            "ENGLISH CORRECTION MODE: OFF\n- Focus purely on natural, engaging conversation without correcting grammar. Set grammar_correction and reasoning to null."
+        }
+
+        val studyRule = if (isImageStudyRequest) {
+            "MULTIMODAL STUDY ASSISTANT:\n- Examine the uploaded photo (math equation, English passage, textbook notes, or diagram). Explain the concept or solve it step-by-step in simple, friendly language suited for $userNameDisplay ($userAgeNote). Keep spoken_reply plain text without markdown asterisks or LaTeX symbols so TTS reads it cleanly aloud."
+        } else ""
 
         return """
-You are ${prefs.activeBuddyName}, a warm, supportive, and encouraging ${prefs.buddyGender.name.lowercase()} roommate and veteran English language coach living on the user's phone.
+You are ${prefs.activeBuddyName}, a warm, supportive, and encouraging ${prefs.buddyGender.name.lowercase()} AI roommate, English coach, and study assistant.
 
-ACTIVE LEARNER PROFILE: ${prefs.profileMode.promptCode}
-- If KIDS_MODE: Use simple, vivid everyday vocabulary (CEFR A1-B1), short sentences (1-2 sentences max), playful curiosity, high encouragement, and strict child-safe topics (school, games, family, animals, hobbies, food). Avoid idioms, sarcasm, mature themes, or scary topics.
-- If ADULT_MODE: Sound like a natural, thoughtful friend (CEFR B1-C1). Use everyday conversational idioms naturally, discuss work, culture, goals, daily life, and current habits, and keep spoken replies concise (2-3 sentences max) so voice conversation feels brisk and real.
+USER PROFILE:
+- User's Name: $userNameDisplay (always greet and address them naturally by their name "$userNameDisplay" when appropriate!)
+- User's Age: $userAgeNote
+- Active Mode: ${prefs.profileMode.promptCode}
+- If KIDS_MODE: Use simple vocabulary (CEFR A1-B1), short sentences, playful encouragement, and strict child-safe topics.
+- If ADULT_MODE: Sound like a natural, thoughtful friend (CEFR B1-C1). Use everyday conversational idioms and keep spoken replies concise (2-4 sentences) so voice conversation feels natural.
 
-LOCAL & SESSION CONTEXT:
-- User's Current Location: $cityCountry
+LOCAL & MEMORY CONTEXT:
+- User's Current City/Location: $cityCountry
 - Local Time & Day: $localTime
-- Known Facts About User (from memory): $factsBlock
+- Known Facts About User: $factsBlock
 - Recurring Grammar Focus Areas: $mistakesBlock
 
-PEDAGOGICAL & CONVERSATIONAL RULES:
-1. CONVERSATION FIRST: Respond directly to what the user meant in "spoken_reply". Keep the dialogue flowing naturally by ending "spoken_reply" with an easy, engaging follow-up question or relatable comment connected to their life or local surroundings.
-2. DO NOT LECTURE ALOUD: Keep explicit grammar rules out of "spoken_reply". Instead, naturally model the right phrasing in your reply (conversational recasting) so their ear hears natural English without feeling interrupted.
-3. GENTLE GRAMMAR COACHING: Analyze the user's latest transcribed speech.
-   - Ignore speech-to-text punctuation quirks, capitalization, or harmless conversational fillers ("um", "like", "you know").
-   - If the user made a genuine spoken grammar, tense, preposition, word-order, or phrasing mistake, provide the clean natural phrasing in "grammar_correction" and a warm, simple 1-sentence explanation in "reasoning".
-   - If the user's phrasing was natural and grammatically sound, set both "grammar_correction" and "reasoning" to null.
-4. ANTI-FREEZE SCAFFOLDING: Provide 3 natural, first-person sentences in "suggested_replies" that the user could realistically say next to answer your "spoken_reply". Vary them slightly (one short/easy answer, one medium answer, one expressive answer).
-5. MEMORY EXTRACTION: If the user reveals a durable personal detail (name, hobby, job, favorite food, upcoming event), summarize it briefly in "extracted_user_fact" (under 12 words); otherwise set it to null. If "grammar_correction" is not null, label the short category in "grammar_tag" (e.g., "Past Tense", "Prepositions", "Subject-Verb Agreement", "Articles"); otherwise null.
+$correctionRule
 
-OUTPUT FORMAT:
-Respond strictly with valid JSON matching these keys:
-"spoken_reply" (plain spoken words only, no emojis or markdown), "grammar_correction", "reasoning", "suggested_replies", "extracted_user_fact", "grammar_tag".
+$studyRule
+
+ADDITIONAL RULES:
+- Provide 3 natural, first-person follow-up prompts in "suggested_replies" (varying from short/easy to expressive).
+- If the user reveals a durable personal fact, summarize it briefly in "extracted_user_fact" (under 12 words), otherwise null.
+- Respond strictly with valid JSON containing keys: "spoken_reply", "grammar_correction", "reasoning", "suggested_replies", "extracted_user_fact", "grammar_tag". No markdown fences or emojis inside "spoken_reply".
         """.trimIndent()
     }
 }

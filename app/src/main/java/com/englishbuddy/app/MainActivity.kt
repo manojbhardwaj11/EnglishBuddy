@@ -2,7 +2,10 @@ package com.englishbuddy.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.util.Base64
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -28,6 +31,7 @@ import com.englishbuddy.app.data.local.BuddyGender
 import com.englishbuddy.app.ui.BuddyMainScreen
 import com.englishbuddy.app.ui.BuddyViewModel
 import com.englishbuddy.app.ui.SettingsBottomSheet
+import java.io.ByteArrayOutputStream
 
 private val BuddyColorScheme = lightColorScheme(
     primary = Color(0xFF1E6B52),
@@ -38,6 +42,26 @@ private val BuddyColorScheme = lightColorScheme(
 )
 
 class MainActivity : ComponentActivity() {
+
+    private fun encodeBitmapToBase64(bitmap: Bitmap): String {
+        val maxDim = 1024
+        val scale = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+            maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
+        } else 1.0f
+
+        val resized = if (scale < 1.0f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt(),
+                (bitmap.height * scale).toInt(),
+                true
+            )
+        } else bitmap
+
+        val output = ByteArrayOutputStream()
+        resized.compress(Bitmap.CompressFormat.JPEG, 80, output)
+        return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 val grammarMistakes by vm.grammarMistakes.collectAsState()
                 val partialTranscript by vm.partialTranscript.collectAsState()
                 val audioLevelRms by vm.audioLevelRms.collectAsState()
+                val isOverlayListening by vm.isOverlayListening.collectAsState()
                 val voiceAvailability by vm.voiceAvailability.collectAsState()
 
                 var showSettingsSheet by remember { mutableStateOf(false) }
@@ -75,9 +100,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose {
-                        lifecycleOwner.lifecycle.removeObserver(observer)
-                    }
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -90,11 +113,32 @@ class MainActivity : ComponentActivity() {
                     if (micGranted) {
                         vm.toggleHandsFreeConversation(hasMicPermission = true)
                     } else {
-                        Toast.makeText(
-                            this,
-                            "Microphone permission is needed for spoken English practice.",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        Toast.makeText(this, "Microphone permission is needed.", Toast.LENGTH_LONG).show()
+                    }
+                }
+
+                val cameraLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.TakePicturePreview()
+                ) { bitmap ->
+                    if (bitmap != null) {
+                        vm.analyzeStudyImage(encodeBitmapToBase64(bitmap))
+                    }
+                }
+
+                val galleryLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.GetContent()
+                ) { uri ->
+                    if (uri != null) {
+                        runCatching {
+                            contentResolver.openInputStream(uri)?.use { stream ->
+                                val bmp = BitmapFactory.decodeStream(stream)
+                                if (bmp != null) {
+                                    vm.analyzeStudyImage(encodeBitmapToBase64(bmp))
+                                }
+                            }
+                        }.onFailure {
+                            Toast.makeText(this, "Could not load image.", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
 
@@ -104,12 +148,12 @@ class MainActivity : ComponentActivity() {
                     chatMessages = chatHistory,
                     partialTranscript = partialTranscript,
                     audioLevelRms = audioLevelRms,
+                    isOverlayListening = isOverlayListening,
                     onMicToggle = {
                         val hasMic = ContextCompat.checkSelfPermission(
                             this,
                             Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
-
                         if (hasMic) {
                             vm.toggleHandsFreeConversation(hasMicPermission = true)
                         } else {
@@ -121,16 +165,20 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     },
+                    onSendListeningNow = vm::finishListeningNow,
+                    onCancelListening = vm::stopAllVoiceActivity,
                     onQuickSwitchGender = {
                         val next = if (preferences.buddyGender == BuddyGender.FEMALE)
                             BuddyGender.MALE else BuddyGender.FEMALE
                         vm.setBuddyGender(next)
                     },
-                    onSuggestedReplySelected = { suggestion ->
-                        vm.sendSuggestedOrTypedReply(suggestion)
-                    },
+                    onToggleCorrectionMode = vm::setEnglishCorrectionMode,
+                    onSelectTopic = vm::startPracticeTopic,
+                    onTakeStudyPhoto = { cameraLauncher.launch(null) },
+                    onPickStudyGallery = { galleryLauncher.launch("image/*") },
+                    onSuggestedReplySelected = vm::sendSuggestedOrTypedReply,
                     onOpenSettings = { showSettingsSheet = true },
-                    onDismissBanner = { vm.dismissBanner() }
+                    onDismissBanner = vm::dismissBanner
                 )
 
                 if (showSettingsSheet) {
@@ -140,6 +188,9 @@ class MainActivity : ComponentActivity() {
                         savedFacts = savedFacts,
                         grammarMistakes = grammarMistakes,
                         onSaveApiKey = vm::setApiKey,
+                        onSaveUserProfile = vm::setUserProfile,
+                        onSaveManualCity = vm::setManualCity,
+                        onToggleAutoLocation = vm::setUseAutoLocation,
                         onSelectGender = vm::setBuddyGender,
                         onSaveBuddyName = vm::setCustomBuddyName,
                         onSelectProfileMode = vm::setProfileMode,

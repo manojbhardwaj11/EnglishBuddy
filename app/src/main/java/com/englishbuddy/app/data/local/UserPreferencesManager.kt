@@ -8,6 +8,11 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class BuddyPreferences(
     val geminiApiKey: String,
+    val userName: String,
+    val userAge: Int,
+    val manualCity: String,
+    val useAutoLocation: Boolean,
+    val englishCorrectionMode: Boolean,
     val buddyGender: BuddyGender,
     val customBuddyName: String,
     val profileMode: LearnerProfileMode,
@@ -37,6 +42,11 @@ class UserPreferencesManager(context: Context) {
 
         return BuddyPreferences(
             geminiApiKey = effectiveKey,
+            userName = prefs.getString("user_name", "")?.trim().orEmpty(),
+            userAge = prefs.getInt("user_age", 0),
+            manualCity = prefs.getString("manual_city", "")?.trim().orEmpty(),
+            useAutoLocation = prefs.getBoolean("use_auto_location", true),
+            englishCorrectionMode = prefs.getBoolean("english_correction_mode", true),
             buddyGender = gender,
             customBuddyName = prefs.getString("custom_buddy_name", "")?.trim().orEmpty(),
             profileMode = mode,
@@ -47,6 +57,32 @@ class UserPreferencesManager(context: Context) {
 
     fun updateApiKey(apiKey: String) {
         prefs.edit().putString("gemini_api_key", apiKey.trim()).apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateUserProfile(name: String, age: Int) {
+        prefs.edit()
+            .putString("user_name", name.trim())
+            .putInt("user_age", age.coerceIn(0, 120))
+            .apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateManualCity(city: String, useAuto: Boolean = false) {
+        prefs.edit()
+            .putString("manual_city", city.trim())
+            .putBoolean("use_auto_location", useAuto)
+            .apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateUseAutoLocation(useAuto: Boolean) {
+        prefs.edit().putBoolean("use_auto_location", useAuto).apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateEnglishCorrectionMode(enabled: Boolean) {
+        prefs.edit().putBoolean("english_correction_mode", enabled).apply()
         _preferencesFlow.value = loadPreferences()
     }
 
