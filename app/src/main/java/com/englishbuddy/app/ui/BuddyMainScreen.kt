@@ -489,6 +489,7 @@ private fun BottomInteractionBar(
 ) {
     val fabColor = when (loopState) {
         VoiceLoopState.IDLE -> MaterialTheme.colorScheme.primary
+        VoiceLoopState.GREETING -> Color(0xFF00796B)
         VoiceLoopState.LISTENING -> Color(0xFFD32F2F)
         VoiceLoopState.THINKING -> Color(0xFF7B1FA2)
         VoiceLoopState.SPEAKING -> Color(0xFF00796B)
