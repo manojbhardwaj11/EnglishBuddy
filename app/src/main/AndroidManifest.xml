@@ -16,6 +16,7 @@
 
     <application
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:fullBackupOnly="false"
         android:label="English Buddy"
         android:icon="@android:drawable/ic_btn_speak_now"

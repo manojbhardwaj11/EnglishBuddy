@@ -14,3 +14,11 @@
 -keepclasseswithmembers class com.englishbuddy.app.data.remote.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Strip Android debug/verbose/info/warning logging from release APK
+-assumenosideeffects class android.util.Log {
+    public static int d(...);
+    public static int v(...);
+    public static int i(...);
+    public static int w(...);
+}

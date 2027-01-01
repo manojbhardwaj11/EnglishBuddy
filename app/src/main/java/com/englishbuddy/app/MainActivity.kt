@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.englishbuddy.app.data.local.BuddyGender
 import com.englishbuddy.app.ui.BuddyMainScreen
 import com.englishbuddy.app.ui.BuddyViewModel
+import com.englishbuddy.app.security.RuntimeIntegrityChecker
 import com.englishbuddy.app.ui.SettingsBottomSheet
 import java.io.ByteArrayOutputStream
 
@@ -65,6 +66,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Prevent screenshots, screen recording, and recents previews of profile/chats
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val integrity = RuntimeIntegrityChecker.evaluate(this)
+        if (integrity.hasRiskFlag) {
+            Toast.makeText(
+                this,
+                "Security notice: Rooted or debugged environment detected. Avoid storing sensitive secrets.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
 
         setContent {
             MaterialTheme(colorScheme = BuddyColorScheme) {
