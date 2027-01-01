@@ -1,0 +1,170 @@
+package com.englishbuddy.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.englishbuddy.app.data.local.BuddyGender
+import com.englishbuddy.app.ui.BuddyMainScreen
+import com.englishbuddy.app.ui.BuddyViewModel
+import com.englishbuddy.app.ui.SettingsBottomSheet
+
+private val BuddyColorScheme = lightColorScheme(
+    primary = Color(0xFF1E6B52),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFC8E6C9),
+    secondary = Color(0xFF395B64),
+    secondaryContainer = Color(0xFFE0F2F1)
+)
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        setContent {
+            MaterialTheme(colorScheme = BuddyColorScheme) {
+                val vm: BuddyViewModel = viewModel()
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                val uiState by vm.uiState.collectAsState()
+                val preferences by vm.preferences.collectAsState()
+                val chatHistory by vm.chatHistory.collectAsState()
+                val savedFacts by vm.savedFacts.collectAsState()
+                val grammarMistakes by vm.grammarMistakes.collectAsState()
+                val partialTranscript by vm.partialTranscript.collectAsState()
+                val audioLevelRms by vm.audioLevelRms.collectAsState()
+                val voiceAvailability by vm.voiceAvailability.collectAsState()
+
+                var showSettingsSheet by remember { mutableStateOf(false) }
+
+                LaunchedEffect(uiState.handsFreeSessionActive) {
+                    if (uiState.handsFreeSessionActive) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_STOP -> vm.stopAllVoiceActivity()
+                            Lifecycle.Event.ON_RESUME -> vm.rescanInstalledVoices()
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) { grants ->
+                    val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true
+                    if (grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+                        vm.refreshLocationContext()
+                    }
+                    if (micGranted) {
+                        vm.toggleHandsFreeConversation(hasMicPermission = true)
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Microphone permission is needed for spoken English practice.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+                BuddyMainScreen(
+                    uiState = uiState,
+                    preferences = preferences,
+                    chatMessages = chatHistory,
+                    partialTranscript = partialTranscript,
+                    audioLevelRms = audioLevelRms,
+                    onMicToggle = {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (hasMic) {
+                            vm.toggleHandsFreeConversation(hasMicPermission = true)
+                        } else {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.RECORD_AUDIO,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    onQuickSwitchGender = {
+                        val next = if (preferences.buddyGender == BuddyGender.FEMALE)
+                            BuddyGender.MALE else BuddyGender.FEMALE
+                        vm.setBuddyGender(next)
+                    },
+                    onSuggestedReplySelected = { suggestion ->
+                        vm.sendSuggestedOrTypedReply(suggestion)
+                    },
+                    onOpenSettings = { showSettingsSheet = true },
+                    onDismissBanner = { vm.dismissBanner() }
+                )
+
+                if (showSettingsSheet) {
+                    SettingsBottomSheet(
+                        preferences = preferences,
+                        voiceStatus = voiceAvailability,
+                        savedFacts = savedFacts,
+                        grammarMistakes = grammarMistakes,
+                        onSaveApiKey = vm::setApiKey,
+                        onSelectGender = vm::setBuddyGender,
+                        onSaveBuddyName = vm::setCustomBuddyName,
+                        onSelectProfileMode = vm::setProfileMode,
+                        onSpeechSpeedChange = vm::setSpeechSpeed,
+                        onHandsFreeToggle = vm::setHandsFreeAutoListen,
+                        onPreviewVoice = vm::previewCurrentVoice,
+                        onInstallTtsPacks = {
+                            runCatching {
+                                startActivity(vm.getInstallTtsVoicesIntent())
+                            }.onFailure {
+                                Toast.makeText(
+                                    this,
+                                    "Open Android Settings -> Accessibility -> Text-to-speech output to download voice packs.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        onRescanVoices = vm::rescanInstalledVoices,
+                        onDeleteFact = vm::deleteMemoryFact,
+                        onClearChat = vm::clearChatHistory,
+                        onResetAllMemory = vm::resetAllRoommateMemory,
+                        onDismiss = { showSettingsSheet = false }
+                    )
+                }
+            }
+        }
+    }
+}
