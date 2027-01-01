@@ -191,6 +191,8 @@ class MainActivity : ComponentActivity() {
                         onSaveUserProfile = vm::setUserProfile,
                         onSaveManualCity = vm::setManualCity,
                         onToggleAutoLocation = vm::setUseAutoLocation,
+                        onSaveCustomGreeting = vm::setCustomMicGreeting,
+                        onSetRetentionDays = vm::setHistoryRetentionDays,
                         onSelectGender = vm::setBuddyGender,
                         onSaveBuddyName = vm::setCustomBuddyName,
                         onSelectProfileMode = vm::setProfileMode,

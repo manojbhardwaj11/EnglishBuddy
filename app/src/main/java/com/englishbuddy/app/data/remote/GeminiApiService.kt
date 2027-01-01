@@ -33,7 +33,7 @@ class GeminiApiService {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -44,9 +44,9 @@ class GeminiApiService {
 
     private val requestMutex = Mutex()
     private var lastRequestElapsedMs = 0L
-    private val minTurnIntervalMs = 2_200L
+    private val minTurnIntervalMs = 1_800L
 
-    // Active 2027 Google AI Studio Free-Tier multimodal models (billing not required)
+    // Active 2027 Google AI Studio models supporting Google Search Grounding
     private val candidateModels = listOf(
         "gemini-3.5-flash-lite",
         "gemini-4-hydrogen",
@@ -60,7 +60,8 @@ class GeminiApiService {
         latestUserSpeech: String,
         isKidsMode: Boolean,
         imageBase64: String? = null,
-        imageMimeType: String = "image/jpeg"
+        imageMimeType: String = "image/jpeg",
+        enableGoogleSearch: Boolean = true
     ): Result<BuddyAiTurnResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
@@ -84,9 +85,9 @@ class GeminiApiService {
                 latestUserSpeech = latestUserSpeech,
                 isKidsMode = isKidsMode,
                 imageBase64 = imageBase64,
-                imageMimeType = imageMimeType
+                imageMimeType = imageMimeType,
+                enableGoogleSearch = enableGoogleSearch
             )
-
             executeWithRetryAndFallback(cleanKey, requestPayload)
         }
     }
@@ -121,12 +122,12 @@ class GeminiApiService {
                         null
                     } else if (response.code == 429 || response.code == 503) {
                         throw RateLimitRetryException(
-                            "Free-tier rate limit reached (HTTP ${response.code}). Slowing down briefly..."
+                            "Rate limit reached (HTTP ${response.code}). Slowing down briefly..."
                         )
                     } else if (!response.isSuccessful) {
                         val friendlyMessage = when (response.code) {
                             400, 403 -> "Invalid Gemini API key or permission error (HTTP ${response.code}). Verify your Google AI Studio key."
-                            else -> "Gemini API error (HTTP ${response.code}). Please check your connection."
+                            else -> "Gemini API error (HTTP ${response.code}). Check your connection."
                         }
                         throw IOException(friendlyMessage)
                     } else {
@@ -145,7 +146,7 @@ class GeminiApiService {
             }
         }
 
-        throw lastException ?: IOException("Unable to reach AI Buddy right now. Please try again in a few seconds.")
+        throw lastException ?: IOException("Unable to reach AI Buddy right now.")
     }
 
     private fun parseStructuredResponseSafely(rawBody: String): BuddyAiTurnResponse {
@@ -172,20 +173,17 @@ class GeminiApiService {
         return runCatching {
             json.decodeFromString<BuddyAiTurnResponse>(jsonSlice)
         }.getOrElse {
-            val fallbackSpoken = rawText
-                .replace(Regex("""[{}\[\]"]"""), " ")
-                .substringAfter("spoken_reply", "Could you tell me a little more about that?")
-                .removePrefix(":")
-                .substringBefore("grammar_correction")
-                .trim()
-                .ifBlank { "I caught that! Tell me a little more." }
-
+            // If Google Search returned plain text without JSON wrapper, speak it cleanly
             BuddyAiTurnResponse(
-                spokenReply = fallbackSpoken.take(280),
+                spokenReply = rawText
+                    .replace(Regex("""[{}\[\]"`*]"""), " ")
+                    .replace(Regex("\s+"), " ")
+                    .trim()
+                    .take(600),
                 suggestedReplies = listOf(
-                    "Sure, let me explain more.",
-                    "Can we try another topic?",
-                    "How did my English sound just now?"
+                    "Tell me more about that.",
+                    "Can we talk about another topic?",
+                    "How did my English sound?"
                 )
             )
         }
@@ -197,7 +195,8 @@ class GeminiApiService {
         latestUserSpeech: String,
         isKidsMode: Boolean,
         imageBase64: String?,
-        imageMimeType: String
+        imageMimeType: String,
+        enableGoogleSearch: Boolean
     ): JsonObject {
         val safetyThreshold = if (isKidsMode) "BLOCK_LOW_AND_ABOVE" else "BLOCK_MEDIUM_AND_ABOVE"
 
@@ -205,6 +204,15 @@ class GeminiApiService {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") {
                     add(buildJsonObject { put("text", systemPrompt) })
+                }
+            }
+
+            // Enable live Google Search Grounding when requested
+            if (enableGoogleSearch && imageBase64.isNullOrBlank()) {
+                putJsonArray("tools") {
+                    add(buildJsonObject {
+                        putJsonObject("google_search") {}
+                    })
                 }
             }
 
@@ -250,36 +258,9 @@ class GeminiApiService {
             putJsonObject("generationConfig") {
                 put("temperature", 0.65)
                 put("maxOutputTokens", 950)
-                put("responseMimeType", "application/json")
-                putJsonObject("responseSchema") {
-                    put("type", "OBJECT")
-                    putJsonObject("properties") {
-                        putJsonObject("spoken_reply") { put("type", "STRING") }
-                        putJsonObject("grammar_correction") {
-                            put("type", "STRING")
-                            put("nullable", true)
-                        }
-                        putJsonObject("reasoning") {
-                            put("type", "STRING")
-                            put("nullable", true)
-                        }
-                        putJsonObject("suggested_replies") {
-                            put("type", "ARRAY")
-                            putJsonObject("items") { put("type", "STRING") }
-                        }
-                        putJsonObject("extracted_user_fact") {
-                            put("type", "STRING")
-                            put("nullable", true)
-                        }
-                        putJsonObject("grammar_tag") {
-                            put("type", "STRING")
-                            put("nullable", true)
-                        }
-                    }
-                    put("required", buildJsonArray {
-                        add("spoken_reply")
-                        add("suggested_replies")
-                    })
+                // Omit responseMimeType when google_search tool is attached for broad REST compatibility
+                if (!enableGoogleSearch || !imageBase64.isNullOrBlank()) {
+                    put("responseMimeType", "application/json")
                 }
             }
         }

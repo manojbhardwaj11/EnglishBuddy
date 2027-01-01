@@ -344,7 +344,8 @@ private fun SpeakingAvatarHeaderCard(
     val statusText = when (loopState) {
         VoiceLoopState.SPEAKING -> "Speaking to you..."
         VoiceLoopState.THINKING -> "Thinking..."
-        VoiceLoopState.LISTENING -> "Listening (2s silence pause)..."
+        VoiceLoopState.GREETING -> "Greeting you..."
+        VoiceLoopState.LISTENING -> "Listening naturally..."
         VoiceLoopState.IDLE -> if (userName.isNotBlank()) "Hi $userName! Ready to chat" else "Ready to chat"
     }
 
@@ -438,7 +439,7 @@ private fun ListeningOverlayContent(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "Listening... (stops after 2s silence)",
+            text = "Listening naturally...",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )

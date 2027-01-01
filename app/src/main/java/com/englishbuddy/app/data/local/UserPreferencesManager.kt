@@ -13,6 +13,8 @@ data class BuddyPreferences(
     val manualCity: String,
     val useAutoLocation: Boolean,
     val englishCorrectionMode: Boolean,
+    val customMicGreeting: String,
+    val historyRetentionDays: Int,
     val buddyGender: BuddyGender,
     val customBuddyName: String,
     val profileMode: LearnerProfileMode,
@@ -21,6 +23,12 @@ data class BuddyPreferences(
 ) {
     val activeBuddyName: String
         get() = customBuddyName.ifBlank { buddyGender.defaultBuddyName }
+
+    fun resolvedGreeting(): String {
+        val displayName = userName.ifBlank { "there" }
+        val template = customMicGreeting.ifBlank { "Hi [Name], I'm listening! How can I help you today?" }
+        return template.replace("[Name]", displayName, ignoreCase = true)
+    }
 }
 
 class UserPreferencesManager(context: Context) {
@@ -47,6 +55,11 @@ class UserPreferencesManager(context: Context) {
             manualCity = prefs.getString("manual_city", "")?.trim().orEmpty(),
             useAutoLocation = prefs.getBoolean("use_auto_location", true),
             englishCorrectionMode = prefs.getBoolean("english_correction_mode", true),
+            customMicGreeting = prefs.getString(
+                "custom_mic_greeting",
+                "Hi [Name], I'm listening! How can I help you today?"
+            )?.trim().orEmpty(),
+            historyRetentionDays = prefs.getInt("history_retention_days", 15).coerceIn(1, 365),
             buddyGender = gender,
             customBuddyName = prefs.getString("custom_buddy_name", "")?.trim().orEmpty(),
             profileMode = mode,
@@ -83,6 +96,16 @@ class UserPreferencesManager(context: Context) {
 
     fun updateEnglishCorrectionMode(enabled: Boolean) {
         prefs.edit().putBoolean("english_correction_mode", enabled).apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateCustomMicGreeting(greeting: String) {
+        prefs.edit().putString("custom_mic_greeting", greeting.trim()).apply()
+        _preferencesFlow.value = loadPreferences()
+    }
+
+    fun updateHistoryRetentionDays(days: Int) {
+        prefs.edit().putInt("history_retention_days", days.coerceIn(1, 365)).apply()
         _preferencesFlow.value = loadPreferences()
     }
 

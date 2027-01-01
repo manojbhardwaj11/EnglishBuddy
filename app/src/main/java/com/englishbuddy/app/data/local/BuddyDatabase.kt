@@ -46,6 +46,13 @@ interface BuddyDao {
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun observeChatHistory(): Flow<List<ChatMessageEntity>>
 
+    // FIFO cleanup: delete oldest messages older than cutoff timestamp
+    @Query("DELETE FROM chat_messages WHERE timestamp < :cutoffTimestampMs")
+    suspend fun purgeMessagesOlderThan(cutoffTimestampMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM chat_messages")
+    suspend fun getMessageCount(): Int
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearChatHistory()
 

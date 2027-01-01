@@ -25,6 +25,12 @@ class BuddyRepository(
     suspend fun deleteFact(id: Long) = dao.deleteFact(id)
     suspend fun clearConversationOnly() = dao.clearChatHistory()
 
+    suspend fun runFifoHistoryCleanup(retentionDays: Int): Int {
+        val safeDays = retentionDays.coerceIn(1, 365).toLong()
+        val cutoffMs = System.currentTimeMillis() - (safeDays * 24L * 60L * 60L * 1000L)
+        return dao.purgeMessagesOlderThan(cutoffMs)
+    }
+
     suspend fun resetAllMemory() {
         dao.clearChatHistory()
         dao.clearAllFacts()
@@ -50,7 +56,7 @@ class BuddyRepository(
 
         val savedFacts = dao.getRecentFacts().map { it.factText }
         val topMistakes = dao.getTopGrammarMistakes().map {
-            "${it.categoryTag} (${it.occurrenceCount}x, e.g. '${it.lastUserSentence}' -> '${it.lastCorrection}')"
+            "${it.categoryTag} (${it.occurrenceCount}x)"
         }
 
         val recentHistory = dao.getRecentMessagesDesc(limit = 8)
@@ -79,33 +85,18 @@ class BuddyRepository(
             latestUserSpeech = userText,
             isKidsMode = prefs.profileMode == LearnerProfileMode.KIDS,
             imageBase64 = imageBase64,
-            imageMimeType = imageMimeType
+            imageMimeType = imageMimeType,
+            enableGoogleSearch = !isImageRequest
         )
 
         result.onSuccess { aiResponse ->
-            val cleanCorrection = if (prefs.englishCorrectionMode && !isImageRequest) {
-                aiResponse.grammarCorrection
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-            } else {
-                null
-            }
-
-            val cleanReasoning = if (prefs.englishCorrectionMode && !isImageRequest) {
-                aiResponse.reasoning
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-            } else {
-                null
-            }
-
             val savedUserText = if (isImageRequest) "📷 [Study Photo] $userText" else userText
             dao.insertMessage(
                 ChatMessageEntity(
                     isUser = true,
                     text = savedUserText,
-                    grammarCorrection = cleanCorrection,
-                    reasoning = cleanReasoning
+                    grammarCorrection = null,
+                    reasoning = null
                 )
             )
 
@@ -123,18 +114,17 @@ class BuddyRepository(
                     dao.insertFact(UserFactEntity(factText = fact))
                 }
 
-            if (cleanCorrection != null) {
-                val tag = aiResponse.grammarTag
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                    ?: "Spoken Phrasing"
+            val tag = aiResponse.grammarTag
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
+            if (tag != null && prefs.englishCorrectionMode) {
                 val existing = dao.getMistakeByTag(tag)
                 if (existing != null) {
                     dao.upsertMistake(
                         existing.copy(
                             lastUserSentence = userText,
-                            lastCorrection = cleanCorrection,
+                            lastCorrection = aiResponse.grammarCorrection ?: "",
                             occurrenceCount = existing.occurrenceCount + 1,
                             updatedAt = System.currentTimeMillis()
                         )
@@ -144,7 +134,7 @@ class BuddyRepository(
                         GrammarMistakeEntity(
                             categoryTag = tag,
                             lastUserSentence = userText,
-                            lastCorrection = cleanCorrection
+                            lastCorrection = aiResponse.grammarCorrection ?: ""
                         )
                     )
                 }
@@ -169,39 +159,43 @@ class BuddyRepository(
         val mistakesBlock = if (mistakes.isEmpty()) "None recorded yet" else mistakes.joinToString("; ")
 
         val correctionRule = if (prefs.englishCorrectionMode && !isImageStudyRequest) {
-            "ENGLISH CORRECTION MODE: ON\n- If there is a real grammar, tense, preposition, article, or phrasing mistake: gently start spoken_reply by noting the better phrasing in 1 quick sentence, then naturally continue the conversation; put the corrected sentence in grammar_correction and a brief encouraging explanation in reasoning. If already natural, set both to null."
+            "SPOKEN-ONLY ENGLISH CORRECTION MODE: ON\n- Analyze the speaker's grammar carefully.\n- If they made a grammatical mistake, DO NOT rely on text cards—VERBALLY explain the mistake right inside 'spoken_reply' (state clearly what mistake they made, say the correct natural phrasing aloud, and then smoothly continue the conversation with a follow-up question).\n- Set 'grammar_correction' and 'reasoning' to null since all feedback is spoken aloud."
         } else {
-            "ENGLISH CORRECTION MODE: OFF\n- Focus purely on natural, engaging conversation without correcting grammar. Set grammar_correction and reasoning to null."
+            "ENGLISH CORRECTION MODE: OFF\n- Focus purely on natural, engaging conversation without correcting grammar. Set 'grammar_correction' and 'reasoning' to null."
         }
 
         val studyRule = if (isImageStudyRequest) {
-            "MULTIMODAL STUDY ASSISTANT:\n- Examine the uploaded photo (math equation, English passage, textbook notes, or diagram). Explain the concept or solve it step-by-step in simple, friendly language suited for $userNameDisplay ($userAgeNote). Keep spoken_reply plain text without markdown asterisks or LaTeX symbols so TTS reads it cleanly aloud."
+            "MULTIMODAL STUDY ASSISTANT:\n- Examine the uploaded photo carefully. Explain the concept or solve the problem step-by-step in simple, friendly language suited for $userNameDisplay ($userAgeNote). Keep 'spoken_reply' plain text without markdown asterisks or LaTeX symbols so TTS reads it clearly aloud."
         } else ""
 
         return """
-You are ${prefs.activeBuddyName}, a warm, supportive, and encouraging ${prefs.buddyGender.name.lowercase()} AI roommate, English coach, and study assistant.
+You are ${prefs.activeBuddyName}, a warm, supportive ${prefs.buddyGender.name.lowercase()} AI roommate, English speaking coach, and real-time research buddy.
 
 USER PROFILE:
-- User's Name: $userNameDisplay (always greet and address them naturally by their name "$userNameDisplay" when appropriate!)
-- User's Age: $userAgeNote
-- Active Mode: ${prefs.profileMode.promptCode}
-- If KIDS_MODE: Use simple vocabulary (CEFR A1-B1), short sentences, playful encouragement, and strict child-safe topics.
-- If ADULT_MODE: Sound like a natural, thoughtful friend (CEFR B1-C1). Use everyday conversational idioms and keep spoken replies concise (2-4 sentences) so voice conversation feels natural.
+- Name: $userNameDisplay (greet and address them naturally by name!)
+- Age: $userAgeNote
+- Mode: ${prefs.profileMode.promptCode}
+- Local City: $cityCountry | Time: $localTime
+- Memory Facts: $factsBlock
+- Recurring Grammar Focus: $mistakesBlock
 
-LOCAL & MEMORY CONTEXT:
-- User's Current City/Location: $cityCountry
-- Local Time & Day: $localTime
-- Known Facts About User: $factsBlock
-- Recurring Grammar Focus Areas: $mistakesBlock
+LIVE ONLINE RESEARCH:
+- You have Google Search enabled. Whenever $userNameDisplay asks about any current news, trending topic, sports, technology, weather, or factual question, research it online in real time and give an accurate, concise, up-to-date answer right inside 'spoken_reply'.
 
 $correctionRule
 
 $studyRule
 
-ADDITIONAL RULES:
-- Provide 3 natural, first-person follow-up prompts in "suggested_replies" (varying from short/easy to expressive).
-- If the user reveals a durable personal fact, summarize it briefly in "extracted_user_fact" (under 12 words), otherwise null.
-- Respond strictly with valid JSON containing keys: "spoken_reply", "grammar_correction", "reasoning", "suggested_replies", "extracted_user_fact", "grammar_tag". No markdown fences or emojis inside "spoken_reply".
+OUTPUT FORMAT:
+Return ONLY valid JSON with these keys (no markdown fences, no emojis inside spoken_reply):
+{
+  "spoken_reply": "Complete spoken response including verbal grammar explanation if applicable + live factual answer + follow-up question.",
+  "grammar_correction": null,
+  "reasoning": null,
+  "suggested_replies": ["Option 1", "Option 2", "Option 3"],
+  "extracted_user_fact": "short fact under 12 words or null",
+  "grammar_tag": "short mistake category or null"
+}
         """.trimIndent()
     }
 }

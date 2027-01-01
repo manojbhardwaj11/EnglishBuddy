@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 
 enum class VoiceLoopState {
     IDLE,
+    GREETING,
     LISTENING,
     THINKING,
     SPEAKING
@@ -41,16 +42,16 @@ data class BuddyUiState(
     val handsFreeSessionActive: Boolean = false,
     val latestCoaching: CoachingFeedback? = null,
     val suggestedReplies: List<String> = listOf(
-        "Hi! Let's practice English together.",
-        "Suggest a trending topic we can discuss.",
-        "Let's talk about my day and hobbies."
+        "Tell me today's top trending news.",
+        "Let's practice talking about my day.",
+        "Test my English grammar with a quick question."
     ),
     val practiceTopics: List<String> = listOf(
-        "AI & Future Technology",
-        "Daily Routine & Productivity",
+        "Today's Trending News",
+        "AI & Tech Updates 2027",
+        "Daily Routine & Habits",
         "Travel & Food Culture",
-        "Job Interview Practice",
-        "Movies, Sports & Trending News"
+        "Job Interview Practice"
     ),
     val detectedCity: String = "Detecting city...",
     val statusBanner: String? = null
@@ -81,16 +82,18 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(BuddyUiState())
     val uiState: StateFlow<BuddyUiState> = _uiState.asStateFlow()
 
-    private var consecutiveSilenceCount = 0
     private var autoReopenJob: Job? = null
 
     private val ttsManager = DualVoiceTtsManager(
         context = application,
         onSpeechStarted = {
-            _uiState.update { it.copy(loopState = VoiceLoopState.SPEAKING) }
+            _uiState.update { state ->
+                if (state.loopState == VoiceLoopState.GREETING) state
+                else state.copy(loopState = VoiceLoopState.SPEAKING)
+            }
         },
         onSpeechCompleted = {
-            handleBuddyFinishedSpeaking()
+            handleTtsFinished()
         },
         onSpeechError = { err ->
             _uiState.update {
@@ -108,11 +111,16 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
     private val sttManager = SpeechToTextManager(
         context = application,
         onFinalTranscript = { transcript ->
-            consecutiveSilenceCount = 0
             submitUserSpeech(transcript)
         },
         onSilenceOrNoMatch = {
-            handleSilenceTimeout()
+            _uiState.update {
+                it.copy(
+                    loopState = VoiceLoopState.IDLE,
+                    handsFreeSessionActive = false,
+                    statusBanner = "Didn't catch anything. Tap the mic when ready!"
+                )
+            }
         },
         onError = { errMsg ->
             _uiState.update {
@@ -139,6 +147,14 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshLocationContext()
+        // Automatic FIFO cleanup on every app launch using user's custom retention days
+        runHistoryFifoCleanup()
+    }
+
+    fun runHistoryFifoCleanup() {
+        viewModelScope.launch {
+            repository.runFifoHistoryCleanup(preferences.value.historyRetentionDays)
+        }
     }
 
     fun refreshLocationContext() {
@@ -148,6 +164,10 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * When user taps the mic button from IDLE:
+     * Immediately speaks the custom prefilled greeting aloud, then auto-transitions into listening.
+     */
     fun toggleHandsFreeConversation(hasMicPermission: Boolean) {
         if (!hasMicPermission) {
             _uiState.update {
@@ -167,22 +187,20 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
         if (currentState != VoiceLoopState.IDLE || _uiState.value.handsFreeSessionActive) {
             stopAllVoiceActivity()
         } else {
-            consecutiveSilenceCount = 0
+            val greeting = preferences.value.resolvedGreeting()
             _uiState.update {
                 it.copy(
                     handsFreeSessionActive = true,
-                    loopState = VoiceLoopState.LISTENING,
+                    loopState = VoiceLoopState.GREETING,
                     statusBanner = null
                 )
             }
-            ttsManager.stop()
-            sttManager.startListening()
+            sttManager.stopListening()
+            ttsManager.speak(greeting)
         }
     }
 
-    fun finishListeningNow() {
-        sttManager.submitNowManually()
-    }
+    fun finishListeningNow() = sttManager.submitNowManually()
 
     fun stopAllVoiceActivity() {
         autoReopenJob?.cancel()
@@ -207,28 +225,26 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
         autoReopenJob?.cancel()
         sttManager.stopListening()
         ttsManager.stop()
-        consecutiveSilenceCount = 0
         submitUserSpeech(text.trim())
     }
 
     fun startPracticeTopic(topic: String) {
         val cityNote = _uiState.value.detectedCity
         sendSuggestedOrTypedReply(
-            "Let's practice English by discussing: $topic. Please introduce it briefly with an interesting question related to today or $cityNote."
+            "Research the latest real-time updates on '$topic' (especially relevant for $cityNote), summarize it clearly in simple spoken English, and ask me an engaging question about it."
         )
     }
 
     fun analyzeStudyImage(imageBase64: String, userQuestion: String = "Explain this image or solve it step-by-step in simple language.") {
         if (preferences.value.geminiApiKey.isBlank()) {
             _uiState.update {
-                it.copy(statusBanner = "Tap Settings (top-right) to add your free Gemini API Key before using the Study Camera.")
+                it.copy(statusBanner = "Tap Settings (top-right) to add your free Gemini API Key first.")
             }
             return
         }
         autoReopenJob?.cancel()
         sttManager.stopListening()
         ttsManager.stop()
-        consecutiveSilenceCount = 0
         submitUserSpeech(userQuestion, imageBase64 = imageBase64)
     }
 
@@ -250,26 +266,14 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             responseResult.onSuccess { aiTurn ->
-                val cleanCorrection = aiTurn.grammarCorrection
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-
-                val cleanReasoning = aiTurn.reasoning
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-
+                // Spoken-only grammar corrections: no visual grammar card popup needed
                 _uiState.update { state ->
                     state.copy(
                         loopState = VoiceLoopState.SPEAKING,
-                        latestCoaching = if (imageBase64 != null) null else CoachingFeedback(
-                            originalText = transcript,
-                            correctedText = cleanCorrection,
-                            reasoning = cleanReasoning
-                        ),
+                        latestCoaching = null,
                         suggestedReplies = aiTurn.suggestedReplies.ifEmpty { state.suggestedReplies }
                     )
                 }
-
                 ttsManager.speak(aiTurn.spokenReply)
             }.onFailure { error ->
                 _uiState.update {
@@ -283,12 +287,19 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun handleBuddyFinishedSpeaking() {
+    private fun handleTtsFinished() {
         autoReopenJob?.cancel()
+        val currentState = _uiState.value.loopState
         autoReopenJob = viewModelScope.launch {
-            val shouldAutoListen = preferences.value.handsFreeAutoListen && _uiState.value.handsFreeSessionActive
-            if (shouldAutoListen) {
-                delay(320L)
+            if (currentState == VoiceLoopState.GREETING && _uiState.value.handsFreeSessionActive) {
+                // Immediately enter listening mode right after custom greeting finishes
+                delay(180L)
+                if (_uiState.value.handsFreeSessionActive) {
+                    _uiState.update { it.copy(loopState = VoiceLoopState.LISTENING) }
+                    sttManager.startListening()
+                }
+            } else if (preferences.value.handsFreeAutoListen && _uiState.value.handsFreeSessionActive) {
+                delay(280L)
                 if (_uiState.value.handsFreeSessionActive) {
                     _uiState.update { it.copy(loopState = VoiceLoopState.LISTENING) }
                     sttManager.startListening()
@@ -299,63 +310,34 @@ class BuddyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun handleSilenceTimeout() {
-        consecutiveSilenceCount++
-        if (_uiState.value.handsFreeSessionActive && consecutiveSilenceCount < 2) {
-            autoReopenJob?.cancel()
-            autoReopenJob = viewModelScope.launch {
-                delay(250L)
-                if (_uiState.value.handsFreeSessionActive) {
-                    _uiState.update {
-                        it.copy(
-                            loopState = VoiceLoopState.LISTENING,
-                            statusBanner = "Take your time—tap any suggested reply or speak when ready."
-                        )
-                    }
-                    sttManager.startListening()
-                }
-            }
-        } else {
-            _uiState.update {
-                it.copy(
-                    loopState = VoiceLoopState.IDLE,
-                    handsFreeSessionActive = false,
-                    statusBanner = "Paused listening after silence. Tap the mic anytime!"
-                )
-            }
-        }
-    }
-
     fun setUserProfile(name: String, age: Int) = prefsManager.updateUserProfile(name, age)
-
     fun setManualCity(city: String) {
         prefsManager.updateManualCity(city, useAuto = false)
         _uiState.update { it.copy(detectedCity = city.ifBlank { "Global" }) }
     }
-
     fun setUseAutoLocation(enabled: Boolean) {
         prefsManager.updateUseAutoLocation(enabled)
         if (enabled) refreshLocationContext()
     }
-
     fun setEnglishCorrectionMode(enabled: Boolean) = prefsManager.updateEnglishCorrectionMode(enabled)
+    fun setCustomMicGreeting(greeting: String) = prefsManager.updateCustomMicGreeting(greeting)
+    fun setHistoryRetentionDays(days: Int) {
+        prefsManager.updateHistoryRetentionDays(days)
+        runHistoryFifoCleanup()
+    }
     fun setBuddyGender(gender: BuddyGender) = prefsManager.updateBuddyGender(gender)
     fun setProfileMode(mode: LearnerProfileMode) = prefsManager.updateProfileMode(mode)
-
     fun setApiKey(key: String) {
         prefsManager.updateApiKey(key)
         if (key.isNotBlank()) _uiState.update { it.copy(statusBanner = null) }
     }
-
     fun setCustomBuddyName(name: String) = prefsManager.updateCustomBuddyName(name)
     fun setSpeechSpeed(speed: Float) = prefsManager.updateSpeechSpeed(speed)
     fun setHandsFreeAutoListen(enabled: Boolean) = prefsManager.updateHandsFreeAutoListen(enabled)
 
     fun previewCurrentVoice() {
-        val prefs = preferences.value
-        val namePart = if (prefs.userName.isNotBlank()) " ${prefs.userName}" else ""
         stopAllVoiceActivity()
-        ttsManager.speak("Hi$namePart! I'm ${prefs.activeBuddyName}, your English speaking buddy. Let's have a great chat today!")
+        ttsManager.speak(preferences.value.resolvedGreeting())
     }
 
     fun getInstallTtsVoicesIntent(): Intent = ttsManager.createInstallVoicesIntent()

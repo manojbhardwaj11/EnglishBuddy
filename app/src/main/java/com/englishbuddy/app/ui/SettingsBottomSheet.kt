@@ -63,6 +63,8 @@ fun SettingsBottomSheet(
     onSaveUserProfile: (String, Int) -> Unit,
     onSaveManualCity: (String) -> Unit,
     onToggleAutoLocation: (Boolean) -> Unit,
+    onSaveCustomGreeting: (String) -> Unit,
+    onSetRetentionDays: (Int) -> Unit,
     onSelectGender: (BuddyGender) -> Unit,
     onSaveBuddyName: (String) -> Unit,
     onSelectProfileMode: (LearnerProfileMode) -> Unit,
@@ -82,6 +84,7 @@ fun SettingsBottomSheet(
     var ageDraft by remember(preferences.userAge) { mutableStateOf(if (preferences.userAge > 0) preferences.userAge.toString() else "") }
     var citySearchDraft by remember(preferences.manualCity) { mutableStateOf(preferences.manualCity) }
     var buddyNameDraft by remember(preferences.customBuddyName) { mutableStateOf(preferences.customBuddyName) }
+    var greetingDraft by remember(preferences.customMicGreeting) { mutableStateOf(preferences.customMicGreeting) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -244,6 +247,28 @@ fun SettingsBottomSheet(
                             Icon(Icons.Default.Delete, contentDescription = "Delete fact")
                         }
                     }
+                }
+            }
+
+            Text("Custom Mic-Tap Greeting ([Name] auto-fills):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = greetingDraft,
+                onValueChange = {
+                    greetingDraft = it
+                    onSaveCustomGreeting(it)
+                },
+                label = { Text("Spoken when mic is tapped") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("Chat History FIFO Retention (Auto-Deletes Older):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(7, 15, 30).forEach { days ->
+                    FilterChip(
+                        selected = preferences.historyRetentionDays == days,
+                        onClick = { onSetRetentionDays(days) },
+                        label = { Text("${days}d") }
+                    )
                 }
             }
 
